@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Ocean Swimmer - 1 File Edition</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://unpkg.com/framer-motion@10.16.4/dist/framer-motion.js"></script>
+    <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;700;900&family=Playfair+Display:ital,wght@0,900;1,900&display=swap');
+        body { margin: 0; padding: 0; background: black; overflow: hidden; font-family: 'Inter', sans-serif; }
+        canvas { display: block; }
+        .touch-none { touch-action: none; }
+        .font-serif-italic { font-family: 'Playfair Display', serif; font-style: italic; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useEffect, useRef, useState, useMemo } = React;
+        const { motion, AnimatePresence } = FramerMotion;
+
+        // Simple Icon Component using Lucide UMD
+        const LucideIcon = ({ name, size = 24, className = "" }) => {
+            const iconRef = useRef(null);
+            useEffect(() => {
+                if (iconRef.current) {
+                    iconRef.current.innerHTML = lucide.icons[name].toSvg({
+                        width: size,
+                        height: size,
+                        class: className
+                    });
+                }
+            }, [name, size, className]);
+            return <span ref={iconRef} className="inline-block" />;
+        };
+
+        function App() {
+            const canvasRef = useRef(null);
+            const [gameState, setGameState] = useState('start');
+            const [dimensions, setDimensions] = useState({ width: window.innerWidth, height: window.innerHeight });
+            const [score, setScore] = useState(0);
+            const [taste, setTaste] = useState(100);
+            const [timeLeft, setTimeLeft] = useState(30);
+            const [isMuted, setIsMuted] = useState(false);
+            
+            const fishRef = useRef({
+                x: window.innerWidth / 2,
+                y: window.innerHeight / 2,
+                angle: 0,
+                targetX: window.innerWidth / 2,
+                targetY: window.innerHeight / 2,
+                speed: 0.1,
+                baseSize: 30,
+                scale: 1.0
+            });
+
+            const bubblesRef = useRef([]);
+            const foodsRef = useRef([]);
+            const foodIdCounter = useRef(0);
+            const netYRef = useRef(-1000);
+            const audioContextRef = useRef(null);
+            const bgmRef = useRef(null);
+
+            useEffect(() => {
+                const handleResize = () => {
+                    setDimensions({ width: window.innerWidth, height: window.innerHeight });
+                };
+                window.addEventListener('resize', handleResize);
+                return () => window.removeEventListener('resize', handleResize);
+            }, []);
+
+            const spawnFood = (width, height, forceGood = false) => {
+                let rand = Math.random();
+                if (forceGood) rand = rand * 0.4;
+                let type, color, size, itemScore, itemTaste, itemGrowth;
+                if (rand < 0.25) {
+                    type = 'plankton'; color = '#4ade80'; size = 6; itemScore = 10; itemTaste = 2; itemGrowth = 0.02;
+                } else if (rand < 0.4) {
+                    type = 'smallFish'; color = '#3b82f6'; size = 12; itemScore = 30; itemTaste = 5; itemGrowth = 0.05;
+                } else if (rand < 0.75) {
+                    type = 'plasticBag'; color = '#ef4444'; size = 15; itemScore = 0; itemTaste = -10; itemGrowth = 0;
+                } else {
+                    type = 'plasticBottle'; color = '#ef4444'; size = 18; itemScore = 0; itemTaste = -15; itemGrowth = 0;
+                }
+                return {
+                    id: foodIdCounter.current++,
+                    x: Math.random() * (width - 40) + 20,
+                    y: Math.random() * (height - 100) + 20,
+                    vx: (Math.random() - 0.5) * 2,
+                    vy: (Math.random() - 0.5) * 2,
+                    type, size, color, score: itemScore, taste: itemTaste, growth: itemGrowth
+                };
+            };
+
+            useEffect(() => {
+                if (dimensions.width === 0) return;
+                bubblesRef.current = Array.from({ length: 20 }, () => ({
+                    x: Math.random() * dimensions.width,
+                    y: Math.random() * dimensions.height,
+                    size: Math.random() * 5 + 2,
+                    speed: Math.random() * 1 + 0.5,
+                    opacity: Math.random() * 0.5 + 0.2
+                }));
+                foodsRef.current = Array.from({ length: 18 }, (_, i) => spawnFood(dimensions.width, dimensions.height, i < 5));
+            }, [dimensions]);
+
+            useEffect(() => {
+                if (gameState !== 'playing') return;
+                const timer = setInterval(() => {
+                    setTimeLeft((prev) => {
+                        if (prev <= 1) {
+                            clearInterval(timer);
+                            playSound('caught');
+                            setGameState('caught');
+                            return 0;
+                        }
+                        return prev - 1;
+                    });
+                }, 1000);
+                return () => clearInterval(timer);
+            }, [gameState]);
+
+            useEffect(() => {
+                if (gameState === 'start' || gameState === 'result' || gameState === 'delivery') return;
+                const canvas = canvasRef.current;
+                const ctx = canvas.getContext('2d');
+                let animationFrameId;
+
+                const drawFish = (ctx, fish) => {
+                    const currentSize = fish.baseSize * fish.scale;
+                    ctx.save();
+                    ctx.translate(fish.x, fish.y);
+                    ctx.rotate(fish.angle);
+                    ctx.fillStyle = '#ff7e5f';
+                    ctx.beginPath(); ctx.ellipse(0, 0, currentSize, currentSize / 2, 0, 0, Math.PI * 2); ctx.fill();
+                    ctx.beginPath(); ctx.moveTo(-currentSize + 5, 0); ctx.lineTo(-currentSize - 10, -currentSize / 2); ctx.lineTo(-currentSize - 10, currentSize / 2); ctx.closePath(); ctx.fill();
+                    ctx.fillStyle = 'white'; ctx.beginPath(); ctx.arc(currentSize / 2, -currentSize / 4, 5 * fish.scale, 0, Math.PI * 2); ctx.fill();
+                    ctx.fillStyle = 'black'; ctx.beginPath(); ctx.arc(currentSize / 2 + 2 * fish.scale, -currentSize / 4, 2 * fish.scale, 0, Math.PI * 2); ctx.fill();
+                    ctx.fillStyle = '#feb47b'; ctx.beginPath(); ctx.moveTo(0, -currentSize / 4); ctx.lineTo(-10 * fish.scale, -currentSize / 2 - 5 * fish.scale); ctx.lineTo(10 * fish.scale, -currentSize / 4); ctx.fill();
+                    ctx.restore();
+                };
+
+                const drawFood = (ctx, food) => {
+                    ctx.fillStyle = food.color;
+                    if (food.type === 'plankton') {
+                        ctx.beginPath(); ctx.arc(food.x, food.y, food.size, 0, Math.PI * 2); ctx.fill();
+                    } else if (food.type === 'smallFish') {
+                        ctx.save(); ctx.translate(food.x, food.y); ctx.rotate(Math.atan2(food.vy, food.vx));
+                        ctx.beginPath(); ctx.ellipse(0, 0, food.size, food.size / 2, 0, 0, Math.PI * 2); ctx.fill();
+                        ctx.beginPath(); ctx.moveTo(-food.size, 0); ctx.lineTo(-food.size - 5, -food.size / 2); ctx.lineTo(-food.size - 5, food.size / 2); ctx.closePath(); ctx.fill();
+                        ctx.restore();
+                    } else {
+                        ctx.save(); ctx.translate(food.x, food.y); ctx.rotate(Math.PI / 4);
+                        ctx.beginPath(); ctx.rect(-food.size / 2, -food.size / 2, food.size, food.size); ctx.fill();
+                        ctx.restore();
+                    }
+                };
+
+                const drawBackground = (ctx) => {
+                    const gradient = ctx.createLinearGradient(0, 0, 0, dimensions.height);
+                    gradient.addColorStop(0, '#00c6ff'); gradient.addColorStop(1, '#0072ff');
+                    ctx.fillStyle = gradient; ctx.fillRect(0, 0, dimensions.width, dimensions.height);
+                    bubblesRef.current.forEach(bubble => {
+                        ctx.beginPath(); ctx.arc(bubble.x, bubble.y, bubble.size, 0, Math.PI * 2);
+                        ctx.fillStyle = `rgba(255, 255, 255, ${bubble.opacity})`; ctx.fill();
+                        bubble.y -= bubble.speed; if (bubble.y < -10) { bubble.y = dimensions.height + 10; bubble.x = Math.random() * dimensions.width; }
+                    });
+                    ctx.fillStyle = '#f4d03f'; ctx.beginPath(); ctx.moveTo(0, dimensions.height - 50);
+                    for (let i = 0; i <= dimensions.width; i += 50) ctx.lineTo(i, dimensions.height - 50 + Math.sin(i * 0.02) * 10);
+                    ctx.lineTo(dimensions.width, dimensions.height); ctx.lineTo(0, dimensions.height); ctx.fill();
+                };
+
+                const update = () => {
+                    const fish = fishRef.current;
+                    if (gameState === 'playing') {
+                        const dx = fish.targetX - fish.x; const dy = fish.targetY - fish.y;
+                        fish.x += dx * fish.speed; fish.y += dy * fish.speed;
+                        if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
+                            const targetAngle = Math.atan2(dy, dx);
+                            let diff = targetAngle - fish.angle;
+                            while (diff < -Math.PI) diff += Math.PI * 2; while (diff > Math.PI) diff -= Math.PI * 2;
+                            fish.angle += diff * 0.1;
+                        }
+                        const currentSize = fish.baseSize * fish.scale;
+                        fish.x = Math.max(currentSize, Math.min(dimensions.width - currentSize, fish.x));
+                        fish.y = Math.max(currentSize, Math.min(dimensions.height - 60, fish.y));
+                        foodsRef.current.forEach((food, index) => {
+                            food.x += food.vx; food.y += food.vy;
+                            if (food.x < food.size || food.x > dimensions.width - food.size) food.vx *= -1;
+                            if (food.y < food.size || food.y > dimensions.height - 60) food.vy *= -1;
+                            const dist = Math.sqrt((fish.x - food.x) ** 2 + (fish.y - food.y) ** 2);
+                            if (dist < currentSize) {
+                                setScore(prev => prev + food.score); setTaste(prev => prev + food.taste);
+                                playSound(food.score > 0 ? 'eat' : 'trash');
+                                if (food.growth > 0) {
+                                    fish.scale = Math.min(3.0, fish.scale + food.growth);
+                                    fish.speed = fish.scale <= 2.0 ? 0.1 - (fish.scale - 1.0) * 0.03 : 0.07 - (fish.scale - 2.0) * 0.02;
+                                }
+                                const goodFoodCount = foodsRef.current.filter(f => f.type === 'plankton' || f.type === 'smallFish').length;
+                                foodsRef.current.splice(index, 1);
+                                foodsRef.current.push(spawnFood(dimensions.width, dimensions.height, goodFoodCount < 2));
+                            }
+                        });
+                    } else if (gameState === 'caught') {
+                        if (netYRef.current < 0) netYRef.current += 10; else {
+                            fish.y -= 5; netYRef.current -= 5;
+                            if (fish.y < -100) {
+                                playSound('result'); stopBGM();
+                                if (taste >= 100) setTimeout(() => playSound('applause'), 500); else if (taste < 60) setTimeout(() => playSound('sigh'), 500);
+                                setGameState('delivery');
+                            }
+                        }
+                    }
+                };
+
+                const render = () => {
+                    ctx.clearRect(0, 0, dimensions.width, dimensions.height);
+                    drawBackground(ctx);
+                    foodsRef.current.forEach(food => drawFood(ctx, food));
+                    update();
+                    drawFish(ctx, fishRef.current);
+                    if (gameState === 'caught') {
+                        ctx.save(); ctx.translate(0, netYRef.current);
+                        ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)'; ctx.lineWidth = 2;
+                        for (let i = 0; i < dimensions.width; i += 30) { ctx.beginPath(); ctx.moveTo(i, 100); ctx.lineTo(i, 1000); ctx.stroke(); }
+                        for (let j = 100; j < 1000; j += 30) { ctx.beginPath(); ctx.moveTo(0, j); ctx.lineTo(dimensions.width, j); ctx.stroke(); }
+                        ctx.restore();
+                    }
+                    animationFrameId = requestAnimationFrame(render);
+                };
+                render();
+                return () => { cancelAnimationFrame(animationFrameId); stopBGM(); };
+            }, [gameState, dimensions]);
+
+            const handleInteraction = (e) => {
+                if (gameState !== 'playing') return;
+                const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+                const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+                fishRef.current.targetX = clientX; fishRef.current.targetY = clientY;
+            };
+
+            const stopBGM = () => {
+                if (bgmRef.current) {
+                    try {
+                        if (bgmRef.current.timeoutId) clearTimeout(bgmRef.current.timeoutId);
+                        bgmRef.current.oscs.forEach(osc => { try { osc.stop(); } catch (e) {} });
+                        bgmRef.current.gain.disconnect();
+                    } catch (e) {}
+                    bgmRef.current = null;
+                }
+            };
+
+            const startBGM = (force = false) => {
+                if (isMuted && !force) return;
+                stopBGM();
+                try {
+                    if (!audioContextRef.current) audioContextRef.current = new (window.AudioContext || window.webkitAudioContext)();
+                    const ctx = audioContextRef.current;
+                    if (ctx.state === 'suspended') ctx.resume();
+                    const masterGain = ctx.createGain();
+                    masterGain.gain.setValueAtTime(0, ctx.currentTime);
+                    masterGain.gain.linearRampToValueAtTime(0.15, ctx.currentTime + 1);
+                    masterGain.connect(ctx.destination);
+                    const oscs = [];
+                    const notes = [261.63, 329.63, 392.00, 523.25, 493.88, 392.00, 329.63, 261.63];
+                    const playSequence = (startTime) => {
+                        if (!bgmRef.current) return;
+                        notes.forEach((freq, i) => {
+                            const osc = ctx.createOscillator(); osc.type = 'sine'; osc.frequency.setValueAtTime(freq, startTime + i * 0.4);
+                            const oscGain = ctx.createGain(); oscGain.gain.setValueAtTime(0, startTime + i * 0.4);
+                            oscGain.gain.linearRampToValueAtTime(0.03, startTime + i * 0.4 + 0.1);
+                            oscGain.gain.exponentialRampToValueAtTime(0.001, startTime + i * 0.4 + 0.35);
+                            osc.connect(oscGain); oscGain.connect(masterGain);
+                            osc.start(startTime + i * 0.4); osc.stop(startTime + i * 0.4 + 0.4);
+                            oscs.push(osc);
+                        });
+                        bgmRef.current.timeoutId = setTimeout(() => {
+                            if (bgmRef.current) { while(oscs.length > 40) oscs.shift(); playSequence(ctx.currentTime); }
+                        }, notes.length * 400 - 50);
+                    };
+                    bgmRef.current = { oscs, gain: masterGain, timeoutId: undefined };
+                    playSequence(ctx.currentTime);
+                } catch (e) { console.error('BGM error:', e); }
+            };
+
+            const playSound = (type) => {
+                if (isMuted) return;
+                try {
+                    if (!audioContextRef.current) audioContextRef.current = new (window.AudioContext || window.webkitAudioContext)();
+                    const ctx = audioContextRef.current;
+                    if (ctx.state === 'suspended') ctx.resume();
+                    const now = ctx.currentTime;
+                    if (type === 'applause' || type === 'sigh') {
+                        const bufferSize = ctx.sampleRate * 2;
+                        const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+                        const data = buffer.getChannelData(0);
+                        for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1;
+                        const noise = ctx.createBufferSource(); noise.buffer = buffer;
+                        const filter = ctx.createBiquadFilter(); const gain = ctx.createGain();
+                        noise.connect(filter); filter.connect(gain); gain.connect(ctx.destination);
+                        if (type === 'applause') {
+                            filter.type = 'bandpass'; filter.frequency.setValueAtTime(1000, now); gain.gain.setValueAtTime(0, now);
+                            for (let i = 0; i < 10; i++) { gain.gain.exponentialRampToValueAtTime(0.2, now + i * 0.2); gain.gain.exponentialRampToValueAtTime(0.01, now + i * 0.2 + 0.1); }
+                            noise.start(now); noise.stop(now + 2);
+                        } else {
+                            filter.type = 'lowpass'; filter.frequency.setValueAtTime(1000, now); filter.frequency.exponentialRampToValueAtTime(200, now + 1.5);
+                            gain.gain.setValueAtTime(0.2, now); gain.gain.exponentialRampToValueAtTime(0.01, now + 1.5);
+                            noise.start(now); noise.stop(now + 1.5);
+                        }
+                        return;
+                    }
+                    const osc = ctx.createOscillator(); const gain = ctx.createGain();
+                    osc.connect(gain); gain.connect(ctx.destination);
+                    switch (type) {
+                        case 'eat': osc.type = 'sine'; osc.frequency.setValueAtTime(440, now); osc.frequency.exponentialRampToValueAtTime(880, now + 0.1); gain.gain.setValueAtTime(0.1, now); gain.gain.exponentialRampToValueAtTime(0.01, now + 0.1); osc.start(now); osc.stop(now + 0.1); break;
+                        case 'trash': osc.type = 'sawtooth'; osc.frequency.setValueAtTime(150, now); osc.frequency.exponentialRampToValueAtTime(50, now + 0.2); gain.gain.setValueAtTime(0.1, now); gain.gain.exponentialRampToValueAtTime(0.01, now + 0.2); osc.start(now); osc.stop(now + 0.2); break;
+                        case 'caught': osc.type = 'square'; osc.frequency.setValueAtTime(100, now); osc.frequency.linearRampToValueAtTime(300, now + 0.5); gain.gain.setValueAtTime(0.2, now); gain.gain.linearRampToValueAtTime(0.01, now + 0.5); osc.start(now); osc.stop(now + 0.5); break;
+                        case 'click': osc.type = 'triangle'; osc.frequency.setValueAtTime(600, now); gain.gain.setValueAtTime(0.1, now); gain.gain.exponentialRampToValueAtTime(0.01, now + 0.05); osc.start(now); osc.stop(now + 0.05); break;
+                        case 'result': osc.type = 'sine'; osc.frequency.setValueAtTime(523.25, now); osc.frequency.setValueAtTime(659.25, now + 0.1); osc.frequency.setValueAtTime(783.99, now + 0.2); gain.gain.setValueAtTime(0.1, now); gain.gain.exponentialRampToValueAtTime(0.01, now + 0.5); osc.start(now); osc.stop(now + 0.5); break;
+                    }
+                } catch (e) { console.error('Audio error:', e); }
+            };
+
+            const startGame = () => { playSound('click'); startBGM(); setScore(0); setTaste(100); setTimeLeft(30); netYRef.current = -dimensions.height; fishRef.current.scale = 1.0; fishRef.current.speed = 0.1; setGameState('playing'); };
+            const getDishName = () => { if (taste > 150) return "極上・大間のマグロ級"; if (taste >= 100) return "高級・料亭の焼き魚"; if (taste >= 60) return "家庭的な焼き魚"; return "廃棄寸前の魚"; };
+
+            return (
+                <div className="fixed inset-0 bg-black overflow-hidden touch-none select-none">
+                    <canvas ref={canvasRef} width={dimensions.width} height={dimensions.height} onMouseMove={handleInteraction} onTouchMove={handleInteraction} onTouchStart={handleInteraction} className="block w-full h-full" />
+                    <AnimatePresence>
+                        <div className="absolute top-4 right-16 z-50">
+                            <button onClick={() => { playSound('click'); const nextMuted = !isMuted; if (nextMuted) stopBGM(); else if (gameState === 'playing') startBGM(true); setIsMuted(nextMuted); }} className="p-3 bg-white/10 hover:bg-white/20 border border-white/20 rounded-full text-white transition-all backdrop-blur-md">
+                                {isMuted ? <LucideIcon name="VolumeX" /> : <LucideIcon name="Volume2" />}
+                            </button>
+                        </div>
+                        {gameState === 'start' && (
+                            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="absolute inset-0 flex flex-col items-center justify-center bg-blue-900/40 backdrop-blur-sm">
+                                <motion.div initial={{ scale: 0.8, y: 20 }} animate={{ scale: 1, y: 0 }} className="text-center p-8 rounded-3xl bg-white/10 border border-white/20 shadow-2xl">
+                                    <h1 className="text-5xl font-bold text-white mb-4 tracking-tight">Ocean Swimmer</h1>
+                                    <p className="text-blue-100 mb-8 text-lg">30秒間生き残り、成長しよう！</p>
+                                    <button onClick={startGame} className="group relative flex items-center gap-3 px-8 py-4 bg-orange-500 hover:bg-orange-600 text-white rounded-full text-xl font-semibold transition-all hover:scale-105 active:scale-95 shadow-lg mx-auto">
+                                        <LucideIcon name="Play" /> スタート
+                                    </button>
+                                </motion.div>
+                            </motion.div>
+                        )}
+                        {gameState === 'delivery' && (
+                            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onAnimationComplete={() => { setTimeout(() => setGameState('result'), 4500); }} className="absolute inset-0 bg-[#1a0f0a] flex items-center justify-center overflow-hidden">
+                                <div className="absolute inset-0 z-50 pointer-events-none shadow-[inset_0_0_200px_rgba(0,0,0,0.8)]" />
+                                <div className="absolute inset-0 opacity-40"><div className="absolute top-0 left-0 w-full h-full bg-[radial-gradient(circle_at_50%_30%,#8b4513,transparent)]" /></div>
+                                <motion.div initial={{ y: 300 }} animate={{ y: 0 }} transition={{ delay: 0.2, duration: 1 }} className="absolute bottom-0 w-full h-1/2 bg-[#5d4037]" />
+                                <div className="relative z-10 flex flex-col items-center w-full">
+                                    <motion.div initial={{ x: -dimensions.width, rotate: -5, scale: 0.8 }} animate={{ x: 0, rotate: 0, scale: 1 }} transition={{ delay: 1, duration: 2, ease: [0.16, 1, 0.3, 1] }}>
+                                        <div className="w-[400px] h-16 bg-[#f5f5f5] rounded-[100%] border-b-[12px] border-gray-400 shadow-2xl flex items-center justify-center relative">
+                                            <motion.div initial={{ scale: 0, opacity: 0 }} animate={{ scale: fishRef.current.scale * 0.9, opacity: 1 }} transition={{ delay: 2.2, duration: 0.8 }} className="w-56 h-24 bg-gradient-to-r from-[#e67e22] to-[#d35400] rounded-[60%_40%_40%_60%] shadow-lg" />
+                                        </div>
+                                    </motion.div>
+                                    <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 3.2 }} className="mt-12 text-center">
+                                        <h2 className="text-white/60 text-sm tracking-[0.3em] uppercase mb-2">Now Serving</h2>
+                                        <div className="text-4xl font-serif-italic text-white tracking-wide">{getDishName()}</div>
+                                    </motion.div>
+                                </div>
+                            </motion.div>
+                        )}
+                        {gameState === 'result' && (
+                            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="absolute inset-0 flex items-center justify-center bg-black/80 backdrop-blur-md">
+                                <motion.div initial={{ scale: 0.9, y: 20 }} animate={{ scale: 1, y: 0 }} className="w-full max-w-md p-8 bg-white/10 border border-white/20 rounded-3xl text-center">
+                                    <LucideIcon name="Trophy" size={64} className="text-yellow-400 mx-auto mb-4" />
+                                    <h2 className="text-3xl font-bold text-white mb-2">Result</h2>
+                                    <div className="text-xl text-blue-200 mb-6">{getDishName()}</div>
+                                    <div className="grid grid-cols-2 gap-4 mb-8">
+                                        <div className="p-4 bg-white/5 rounded-2xl border border-white/10">
+                                            <div className="text-white/60 text-xs uppercase tracking-widest mb-1">Score</div>
+                                            <div className="text-2xl font-bold text-white">{score}</div>
+                                        </div>
+                                        <div className="p-4 bg-white/5 rounded-2xl border border-white/10">
+                                            <div className="text-white/60 text-xs uppercase tracking-widest mb-1">Taste</div>
+                                            <div className="text-2xl font-bold text-emerald-400">{taste}</div>
+                                        </div>
+                                    </div>
+                                    <button onClick={startGame} className="w-full py-5 bg-white text-black rounded-full text-xl font-bold hover:bg-orange-500 hover:text-white transition-all flex items-center justify-center gap-3">
+                                        <LucideIcon name="RotateCcw" /> もう一度泳ぐ
+                                    </button>
+                                </motion.div>
+                            </motion.div>
+                        )}
+                    </AnimatePresence>
+                    {gameState === 'playing' && (
+                        <>
+                            <div className="absolute top-4 left-4 flex gap-3">
+                                <div className="px-4 py-2 bg-white/10 backdrop-blur-md rounded-2xl border border-white/20 shadow-lg min-w-[100px]">
+                                    <span className="text-white/60 text-[10px] uppercase tracking-widest font-bold">Score</span>
+                                    <div className="text-2xl font-bold text-white tabular-nums">{score}</div>
+                                </div>
+                                <div className={`px-4 py-2 backdrop-blur-md rounded-2xl border border-white/20 shadow-lg min-w-[100px] transition-colors ${taste < 50 ? 'bg-red-500/20' : 'bg-white/10'}`}>
+                                    <span className="text-white/60 text-[10px] uppercase tracking-widest font-bold">Taste</span>
+                                    <div className={`text-2xl font-bold tabular-nums ${taste < 50 ? 'text-red-400' : 'text-emerald-400'}`}>{taste}</div>
+                                </div>
+                            </div>
+                            <div className="absolute top-4 left-1/2 -translate-x-1/2">
+                                <div className="px-6 py-2 bg-black/40 backdrop-blur-md rounded-full border border-white/10 flex items-center gap-3">
+                                    <div className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
+                                    <span className="text-white font-mono text-xl tabular-nums">{timeLeft}s</span>
+                                </div>
+                            </div>
+                            <div className="absolute top-4 right-4">
+                                <button onClick={() => { playSound('click'); stopBGM(); setGameState('start'); }} className="p-3 bg-white/10 hover:bg-white/20 text-white rounded-full backdrop-blur-md border border-white/20 transition-colors">
+                                    <LucideIcon name="RotateCcw" size={20} />
+                                </button>
+                            </div>
+                        </>
+                    )}
+                    {gameState === 'caught' && (
+                        <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                            <motion.div initial={{ scale: 0.5, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} className="text-7xl font-black text-white italic tracking-tighter uppercase">Caught!</motion.div>
+                        </div>
+                    )}
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
